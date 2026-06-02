@@ -13,16 +13,16 @@
     "clean": "turbo clean && rm -rf node_modules"
   },
   "devDependencies": {
-    "turbo": "^2.9.14",
-    "typescript": "^5.7.3",
-    "prettier": "^3.4.2",
+    "turbo": "^2.9.16",
+    "typescript": "^6.0.3",
+    "prettier": "^3.8.3",
     "prettier-plugin-organize-imports": "^4.1.0",
-    "@types/node": "^22.10.7",
-    "eslint": "^9.20.0",
-    "typescript-eslint": "^8.24.0",
-    "@eslint/js": "^9.20.0",
+    "@types/node": "^25.9.1",
+    "eslint": "^10.4.1",
+    "typescript-eslint": "^8.60.1",
+    "@eslint/js": "^10.0.1",
     "eslint-config-prettier": "^10.0.1",
-    "eslint-plugin-prettier": "^5.2.3"
+    "eslint-plugin-prettier": "^5.5.6"
   },
   "pnpm": {
     "overrides": {
