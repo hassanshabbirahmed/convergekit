@@ -14,18 +14,18 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^2.0.78",
+    "@ai-sdk/anthropic": "^4.0.16",
     "@convergekit/ai": "workspace:*",
     "@convergekit/db": "workspace:*",
     "@convergekit/queues": "workspace:*",
     "@convergekit/types": "workspace:*",
-    "ai": "^5.0.180",
-    "bullmq": "^5.76.4",
+    "ai": "^7.0.31",
+    "bullmq": "^5.80.9",
     "drizzle-orm": "^0.45.2",
-    "ioredis": "^5.4.2",
-    "pino": "^9.6.0",
+    "ioredis": "^5.11.1",
+    "pino": "^10.3.1",
     "simple-git": "^3.36.0",
-    "zod": "^4.4.1"
+    "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/node": "^22.10.7",

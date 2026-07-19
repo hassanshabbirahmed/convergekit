@@ -11,8 +11,8 @@
   },
   "dependencies": {
     "@convergekit/types": "workspace:*",
-    "bullmq": "^5.76.4",
-    "ioredis": "^5.4.2"
+    "bullmq": "^5.80.9",
+    "ioredis": "^5.11.1"
   },
   "devDependencies": {
     "typescript": "^5.7.3",
