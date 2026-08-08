@@ -28,7 +28,7 @@
     "fumadocs-core": "^15.0.0",
     "fumadocs-ui": "^15.0.0",
     "lucide-react": "^0.469.0",
-    "mermaid": "^11.15.0",
+    "mermaid": "^11.16.1",
     "motion": "^12.38.0",
     "nanoid": "^5.1.9",
     "next": "^15.5.18",
