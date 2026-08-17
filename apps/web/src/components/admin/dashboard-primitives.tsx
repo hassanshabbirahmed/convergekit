@@ -27,10 +27,19 @@ export function SimpleTable<T>({
   rows,
   columns,
   empty,
+  rowKey,
 }: {
   rows: T[]
   columns: Array<{ header: string; cell: (row: T) => ReactNode; align?: 'left' | 'right' }>
   empty: string
+  /**
+   * Stable identity per row. Defaults to index, which is wrong for any table
+   * with per-row client state (e.g. a "Check now" button holding its own
+   * useState): a reload or filter click reorders `rows`, and React reuses the
+   * index-keyed instance for whatever row now sits there — the wrong
+   * repository inherits the previous row's in-flight state and message.
+   */
+  rowKey?: (row: T) => string
 }) {
   if (rows.length === 0) return <p className="text-sm text-neutral-500">{empty}</p>
   return (
@@ -50,7 +59,7 @@ export function SimpleTable<T>({
         </thead>
         <tbody>
           {rows.map((row, i) => (
-            <tr key={i} className="border-b border-neutral-100">
+            <tr key={rowKey ? rowKey(row) : i} className="border-b border-neutral-100">
               {columns.map((col) => (
                 <td
                   key={col.header}

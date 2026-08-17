@@ -16,9 +16,11 @@ export const env = createEnv({
 
     // ─── AI providers ─────────────────────────────────────────────────────────
     AI_PROVIDER: z.enum(['anthropic', 'openai', 'openrouter', 'lmstudio']).default('openrouter'),
-    ANTHROPIC_API_KEY: z.string().min(1).optional(),
-    OPENAI_API_KEY: z.string().min(1).optional(),
-    OPENROUTER_API_KEY: z.string().min(1).optional(),
+    // Compose passes these as `${VAR:-}`, so an unset key arrives as an empty
+    // string, not absent — same footgun optionalNonEmptyString exists to dodge.
+    ANTHROPIC_API_KEY: optionalNonEmptyString,
+    OPENAI_API_KEY: optionalNonEmptyString,
+    OPENROUTER_API_KEY: optionalNonEmptyString,
     EMBEDDING_BASE_URL: z.string().url().default('http://localhost:1234/v1'),
     EMBEDDING_MODEL: z.string().default('text-embedding-nomic-embed-code'),
     // LM Studio local server (used when AI_PROVIDER=lmstudio)
@@ -43,6 +45,19 @@ export const env = createEnv({
     WORKFORCE_SAML_ACS_URL: optionalNonEmptyString,
     WORKFORCE_SAML_START_URL: optionalNonEmptyString,
     CONVERGEKIT_SESSION_TTL_DAYS: z.coerce.number().int().positive().max(90).default(14),
+
+    // Floor of 90 is deliberate: the widest analytics window is 90d, so a lower
+    // value would let the pruner delete rows the dashboard still displays.
+    //
+    // DOCUMENTATION ONLY — nothing reads `env.INDEXING_RUN_RETENTION_DAYS`.
+    // Both real consumers (the worker's sweep, the retention pruner) read the
+    // raw env var directly via `readRetentionDays()` in
+    // `packages/db/src/retention-days.ts`, which enforces this same 90-day
+    // floor by clamping (not validating-and-throwing) — see that file's doc
+    // comment for why @convergekit/config isn't imported there. This entry exists so
+    // the variable and its floor are discoverable from the env schema; keep
+    // it in sync with retention-days.ts by hand if the floor ever changes.
+    INDEXING_RUN_RETENTION_DAYS: z.coerce.number().int().min(90).default(90),
 
     // Bootstrap: first admin account email (must match a GitHub OAuth login)
     INITIAL_ADMIN_EMAIL: z.string().email().optional(),

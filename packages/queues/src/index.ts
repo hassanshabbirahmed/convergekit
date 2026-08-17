@@ -41,6 +41,15 @@ export interface IncrementalJobData {
   trigger?: 'scheduled' | 'manual'
 }
 
+/**
+ * Bulk re-check. Deliberately NOT an IncrementalJobData: that shape requires
+ * resolved fromCommit/toCommit SHAs, and the whole point of this job is that
+ * the SHAs are unknown until the check itself runs.
+ */
+export interface CheckReposJobData {
+  repositoryIds: string[]
+}
+
 export interface TranslationJobData {
   documentId: string
   targetLanguage: string
@@ -63,22 +72,19 @@ export interface WikiGenerationJobData {
 const sharedJobOptions = {
   attempts: 3,
   backoff: { type: 'exponential' as const, delay: 5_000 },
-  removeOnComplete: { age: 86_400 },   // 24 h
-  removeOnFail: { age: 604_800 },      // 7 d
+  removeOnComplete: { age: 86_400 }, // 24 h
+  removeOnFail: { age: 604_800 }, // 7 d
 }
 
 // ─── Queue instances ──────────────────────────────────────────────────────────
 // Priority: 1 = critical (repository), 2 = default (incremental), 3 = low (translation/mind-map)
 
-export const repositoryQueue = new Queue<RepositoryJobData>(
-  QUEUE_NAMES.REPOSITORY_ANALYSIS,
-  {
-    connection: redis,
-    defaultJobOptions: { ...sharedJobOptions, priority: 1 },
-  },
-)
+export const repositoryQueue = new Queue<RepositoryJobData>(QUEUE_NAMES.REPOSITORY_ANALYSIS, {
+  connection: redis,
+  defaultJobOptions: { ...sharedJobOptions, priority: 1 },
+})
 
-export const incrementalQueue = new Queue<IncrementalJobData>(
+export const incrementalQueue = new Queue<IncrementalJobData | CheckReposJobData>(
   QUEUE_NAMES.INCREMENTAL_UPDATE,
   {
     connection: redis,
@@ -86,29 +92,20 @@ export const incrementalQueue = new Queue<IncrementalJobData>(
   },
 )
 
-export const translationQueue = new Queue<TranslationJobData>(
-  QUEUE_NAMES.TRANSLATION,
-  {
-    connection: redis,
-    defaultJobOptions: { ...sharedJobOptions, priority: 3 },
-  },
-)
+export const translationQueue = new Queue<TranslationJobData>(QUEUE_NAMES.TRANSLATION, {
+  connection: redis,
+  defaultJobOptions: { ...sharedJobOptions, priority: 3 },
+})
 
-export const mindMapQueue = new Queue<MindMapJobData>(
-  QUEUE_NAMES.MIND_MAP,
-  {
-    connection: redis,
-    defaultJobOptions: { ...sharedJobOptions, priority: 3 },
-  },
-)
+export const mindMapQueue = new Queue<MindMapJobData>(QUEUE_NAMES.MIND_MAP, {
+  connection: redis,
+  defaultJobOptions: { ...sharedJobOptions, priority: 3 },
+})
 
-export const wikiGenerationQueue = new Queue<WikiGenerationJobData>(
-  QUEUE_NAMES.WIKI_GENERATION,
-  {
-    connection: redis,
-    defaultJobOptions: { ...sharedJobOptions, priority: 3 },
-  },
-)
+export const wikiGenerationQueue = new Queue<WikiGenerationJobData>(QUEUE_NAMES.WIKI_GENERATION, {
+  connection: redis,
+  defaultJobOptions: { ...sharedJobOptions, priority: 3 },
+})
 
 // ─── Worker concurrency / rate-limiter defaults (JDW-29) ──────────────────────
 // Imported by apps/worker to construct Worker instances with consistent config.

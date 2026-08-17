@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { INCREMENTAL_SUMMARY_STATUSES } from './freshness.js'
 
 // ─── Repository ────────────────────────────────────────────────────────────────
 
@@ -39,16 +40,11 @@ export const repositoryListSummarySchema = z.object({
 
 export const incrementalIndexingSummarySchema = z.object({
   enabled: z.boolean(),
-  status: z.enum([
-    'not_checked',
-    'active',
-    'fresh',
-    'changes_indexed',
-    'failed',
-    'paused',
-    'needs_reindex',
-  ]),
+  status: z.enum(INCREMENTAL_SUMMARY_STATUSES),
   lastCheckedAt: z.string().datetime().nullable(),
+  // finished_at of the newest SUCCESSFUL run — distinct from lastCheckedAt,
+  // which advances on failures too. See packages/db/src/queries/indexing-runs.ts.
+  lastVerifiedAt: z.string().datetime().nullable(),
   nextCheckAt: z.string().datetime().nullable(),
   activeRun: z
     .object({

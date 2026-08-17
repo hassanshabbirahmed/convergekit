@@ -1,14 +1,10 @@
+import type { IncrementalSummaryStatus } from '@convergekit/types'
+
 export type IncrementalIndexingSummary = {
   enabled: boolean
-  status:
-    | 'not_checked'
-    | 'active'
-    | 'fresh'
-    | 'changes_indexed'
-    | 'failed'
-    | 'paused'
-    | 'needs_reindex'
+  status: IncrementalSummaryStatus
   lastCheckedAt: string | null
+  lastVerifiedAt: string | null
   nextCheckAt: string | null
   activeRun: {
     id: string

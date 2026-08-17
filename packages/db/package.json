@@ -10,6 +10,7 @@
     "./schema": "./src/schema.ts",
     "./client": "./src/client.ts",
     "./redact": "./src/redact.ts",
+    "./retention-days": "./src/retention-days.ts",
     "./backfill-ci-token-capability": "./src/backfill-ci-token-capability.ts"
   },
   "scripts": {
@@ -21,10 +22,10 @@
     "db:transfer-chat-history": "tsx src/maintenance/transfer-chat-history.ts",
     "db:validate:baseline": "tsx src/validate-migration-baseline.ts",
     "db:studio": "drizzle-kit studio",
-    "test": "vitest run",
-    "test:coverage": "vitest run --coverage",
-    "test:watch": "vitest",
-    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test": "TZ=UTC vitest run",
+    "test:coverage": "TZ=UTC vitest run --coverage",
+    "test:watch": "TZ=UTC vitest",
+    "test:integration": "TZ=UTC vitest run --config vitest.integration.config.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

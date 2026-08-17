@@ -8,10 +8,6 @@ function fmtPct(n: number) {
   return `${(n * 100).toFixed(1)}%`
 }
 
-function fmtDate(iso: string | null) {
-  return iso ? iso.slice(0, 10) : '—'
-}
-
 export function HealthSection({ data }: { data: HealthResponse }) {
   return (
     <div className="grid gap-3 lg:grid-cols-2">
@@ -59,49 +55,6 @@ export function HealthSection({ data }: { data: HealthResponse }) {
             { header: 'Calls', align: 'right', cell: (r) => r.count.toLocaleString() },
           ]}
         />
-      </Card>
-
-      <Card title="Indexing runs">
-        <div className="mb-3 flex flex-wrap gap-4">
-          {data.indexing.byStatus.map((s) => (
-            <div key={s.status} className="text-sm">
-              <span className="font-medium">{s.count}</span>{' '}
-              <span className="text-neutral-500">{s.status}</span>
-            </div>
-          ))}
-          <div className="text-sm">
-            <span className="font-medium">
-              {data.indexing.avgDurationSec == null ? '—' : `${Math.round(data.indexing.avgDurationSec)}s`}
-            </span>{' '}
-            <span className="text-neutral-500">avg duration</span>
-          </div>
-        </div>
-        <SimpleTable
-          rows={data.indexing.recentFailures}
-          empty="No recent indexing failures."
-          columns={[
-            { header: 'Repository', cell: (r) => r.repositoryName ?? '—' },
-            { header: 'Reason', cell: (r) => r.failureReason ?? '—' },
-            { header: 'When', align: 'right', cell: (r) => fmtDate(r.finishedAt) },
-          ]}
-        />
-      </Card>
-
-      <Card title="Stale & stuck repos">
-        <SimpleTable
-          rows={data.staleBranches}
-          empty="Nothing stale."
-          columns={[
-            { header: 'Repository', cell: (r) => r.repositoryName ?? '—' },
-            { header: 'Branch', cell: (r) => r.branchName },
-            { header: 'Last indexed', align: 'right', cell: (r) => fmtDate(r.lastIndexedAt) },
-          ]}
-        />
-        {data.stuckRepos.length > 0 ? (
-          <p className="mt-3 text-sm text-neutral-500">
-            Stuck: {data.stuckRepos.map((r) => `${r.name} (${r.status})`).join(', ')}
-          </p>
-        ) : null}
       </Card>
 
       <Card title="MCP token health">

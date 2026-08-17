@@ -1,17 +1,19 @@
 import {
-  branches,
-  createIndexingRun,
   db,
-  getActiveIncrementalRun,
-  performIncrementalCheck,
+  deleteExpiredIndexingRunBatch,
+  deleteExpiredSchedulerSweeps,
+  pruneIndexingRuns,
   reapStaleIncrementalRuns,
   repositories,
-  resolveAuthenticatedCloneUrl,
-  updateIndexingRun,
+  schedulerSweeps,
 } from '@convergekit/db'
-import { incrementalQueue, QUEUE_NAMES } from '@convergekit/queues'
+// Dedicated pure subpath, NOT the @convergekit/db barrel — the barrel loads the DB
+// client (requires DATABASE_URL at import); this module has no imports and
+// is exercised by a unit test that runs without a database.
+import { resolveRetentionDays } from '@convergekit/db/retention-days'
+import { incrementalQueue } from '@convergekit/queues'
 import { eq, isNull } from 'drizzle-orm'
-import { resolveRemoteHead } from './lib/git-remote.js'
+import { checkOneRepository, createRepoCheckDeps, type RepoCheckOutcome } from './lib/repo-check.js'
 import { pruneObsoleteSchedulers } from './lib/scheduler-maintenance.js'
 import { logger } from './logger.js'
 
@@ -59,101 +61,86 @@ export async function scheduleIncrementalJobs(): Promise<void> {
 }
 
 export async function runIncrementalCheckSweep(): Promise<void> {
-  // Reap orphaned runs first (e.g. left behind by a worker crash) so a dead
-  // active run can't block this repo's checks forever. Runs on boot + every tick.
-  const reaped = await reapStaleIncrementalRuns()
-  if (reaped.length > 0) {
-    logger.warn({ count: reaped.length }, 'Reaped stale incremental runs')
+  // Open the sweep record FIRST, before maintenance or checking. Maintenance
+  // (reap/prune/trim) is opportunistic; a throw anywhere in it must not cost
+  // us the sweep row or the repository checks below — otherwise a single bad
+  // env var (e.g. INDEXING_RUN_RETENTION_DAYS below the floor) silently aborts
+  // every sweep forever, and 12h later the heartbeat reports the same "dead
+  // scheduler" alarm as an actually-dead worker.
+  const [sweep] = await db.insert(schedulerSweeps).values({ startedAt: new Date() }).returning()
+
+  try {
+    // Established order: reap orphans first so a dead run cannot wedge a
+    // repo, then prune, then trim sweep records.
+    const reaped = await reapStaleIncrementalRuns()
+    if (reaped.length > 0) logger.warn({ count: reaped.length }, 'Reaped stale incremental runs')
+
+    // resolveRetentionDays (not readRetentionDays) so a rejected value is
+    // reported rather than silently clamped. The clamp itself is correct — the
+    // 90-day floor must not be configurable away — but without this line a
+    // misconfigured INDEXING_RUN_RETENTION_DAYS would read as working
+    // configuration forever, and its only previous symptom (pruneIndexingRuns
+    // throwing) no longer occurs now that the clamp absorbs it.
+    const { days: retentionDays, rejected } = resolveRetentionDays()
+    if (rejected !== null)
+      logger.warn(
+        { configured: rejected, using: retentionDays },
+        'INDEXING_RUN_RETENTION_DAYS is not a number at or above the 90-day floor; using the floor',
+      )
+    const pruned = await pruneIndexingRuns(
+      { deleteBatch: deleteExpiredIndexingRunBatch },
+      { retentionDays },
+    )
+    if (pruned.deleted > 0)
+      logger.info({ ...pruned, retentionDays }, 'Pruned expired indexing runs')
+    // Trim sweeps UNCONDITIONALLY, not only when runs were pruned. The two
+    // tables age independently: once indexing_runs reaches steady state the
+    // pruner deletes nothing on most sweeps, and gating on that would let
+    // scheduler_sweeps grow forever.
+    await deleteExpiredSchedulerSweeps(retentionDays)
+  } catch (err) {
+    // Pruning is opportunistic; checking is the job. Never let a maintenance
+    // failure (e.g. pruneIndexingRuns rejecting a misconfigured retention
+    // value) skip every repository check for this sweep.
+    logger.error({ err }, 'Sweep maintenance failed; continuing with repository checks')
   }
 
+  const counts: Record<RepoCheckOutcome, number> = {
+    checked: 0,
+    queued: 0,
+    noop: 0,
+    skipped: 0,
+    failed: 0,
+  }
   const activeRepos = await db
     .select({ id: repositories.id })
     .from(repositories)
     .where(isNull(repositories.deletedAt))
 
+  const deps = createRepoCheckDeps()
   for (const repo of activeRepos) {
-    const [branch] = await db
-      .select({
-        id: branches.id,
-        name: branches.name,
-        lastIndexedAt: branches.lastIndexedAt,
-        indexedCommitSha: branches.indexedCommitSha,
-        enabled: branches.incrementalIndexingEnabled,
-      })
-      .from(branches)
-      .where(eq(branches.repositoryId, repo.id))
-      .limit(1)
-
-    if (!branch?.lastIndexedAt) continue // never fully indexed
-    if (!branch.enabled) continue // automatic checks paused
-
-    const cloneUrl = await resolveAuthenticatedCloneUrl(repo.id)
-    if (!cloneUrl) {
-      logger.warn({ repositoryId: repo.id }, 'Skipping incremental check: no clone credentials')
-      continue
-    }
-
+    // checkOneRepository writes its own skip row for the two conditions that
+    // used to leave the sweep with no trace at all — missing clone
+    // credentials and an unreachable remote. The try/catch here guards against
+    // a different failure: an error escaping checkOneRepository itself (for
+    // example a transient error while writing that skip row). That must not
+    // abort the rest of the sweep for every other repository in this tick, but
+    // it must still land in the sweep's tally rather than vanish uncounted —
+    // hence 'failed'.
     try {
-      const result = await performIncrementalCheck(
-        {
-          getActiveIncrementalRun,
-          resolveRemoteHead: async ({ branchName }) => {
-            const resolved = await resolveRemoteHead(cloneUrl, branchName)
-            if (resolved.branch !== branchName) {
-              // The stored branch name was stale or never the real default; the
-              // remote default (HEAD) is what the full index actually recorded.
-              // Repair it so the UI and future checks use the correct branch.
-              await db
-                .update(branches)
-                .set({ name: resolved.branch })
-                .where(eq(branches.id, branch.id))
-              logger.warn(
-                {
-                  repositoryId: repo.id,
-                  branchId: branch.id,
-                  storedBranch: branchName,
-                  resolvedBranch: resolved.branch,
-                },
-                'Repaired stale branch name to remote default',
-              )
-            }
-            return resolved.sha
-          },
-          createIndexingRun,
-          updateIndexingRun,
-          enqueueIncremental: async (input) => {
-            const job = await incrementalQueue.add('sync', {
-              repositoryId: input.repositoryId,
-              branchId: input.branchId,
-              fromCommit: input.fromCommit,
-              toCommit: input.toCommit,
-              runId: input.runId,
-              trigger: input.trigger,
-            })
-            return { queueName: QUEUE_NAMES.INCREMENTAL_UPDATE, jobId: String(job.id) }
-          },
-        },
-        {
-          repositoryId: repo.id,
-          branchId: branch.id,
-          branchName: branch.name,
-          trigger: 'scheduled',
-          lastIndexedAt: branch.lastIndexedAt,
-          enabled: branch.enabled,
-          indexedCommitSha: branch.indexedCommitSha,
-        },
-      )
-      logger.info(
-        {
-          repositoryId: repo.id,
-          branchId: branch.id,
-          outcome: result.outcome,
-          runId: 'run' in result ? result.run.id : null,
-        },
-        'Incremental check complete',
-      )
+      const outcome = await checkOneRepository(deps, repo.id)
+      counts[outcome] += 1
+      logger.info({ repositoryId: repo.id, outcome }, 'Incremental check complete')
     } catch (err) {
+      counts.failed += 1
       logger.error({ repositoryId: repo.id, err }, 'Incremental check failed')
     }
   }
+
+  await db
+    .update(schedulerSweeps)
+    .set({ finishedAt: new Date(), ...counts })
+    .where(eq(schedulerSweeps.id, sweep.id))
+
+  logger.info({ sweepId: sweep.id, ...counts }, 'Incremental sweep complete')
 }

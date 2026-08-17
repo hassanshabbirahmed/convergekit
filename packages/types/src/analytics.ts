@@ -34,23 +34,6 @@ export interface LatencyRow {
   count: number
 }
 
-export interface IndexingHealth {
-  byStatus: Array<{ status: string; count: number }>
-  avgDurationSec: number | null
-  recentFailures: Array<{ repositoryName: string | null; failureReason: string | null; finishedAt: string | null }>
-}
-
-export interface StaleBranchRow {
-  repositoryName: string | null
-  branchName: string
-  lastIndexedAt: string | null
-}
-
-export interface StuckRepoRow {
-  name: string
-  status: string
-}
-
 export interface TokenHealth {
   active: number
   revoked: number
@@ -62,9 +45,6 @@ export interface HealthResponse {
   mcpTraffic: McpTrafficPoint[]
   failures: FailureRow[]
   latency: LatencyRow[]
-  indexing: IndexingHealth
-  staleBranches: StaleBranchRow[]
-  stuckRepos: StuckRepoRow[]
   tokens: TokenHealth
 }
 

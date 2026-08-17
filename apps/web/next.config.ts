@@ -29,6 +29,17 @@ const nextConfig: NextConfig = {
   experimental: {
     devtoolSegmentExplorer: false,
   },
+  webpack: (config) => {
+    // @convergekit/types re-exports its barrel with TypeScript's `.js`-suffixed
+    // specifier convention (e.g. `export * from './analytics.js'`) even though
+    // the files on disk are `.ts`. tsc resolves that substitution natively;
+    // webpack does not, so teach it the same alias tsc already applies.
+    config.resolve.extensionAlias = {
+      ...config.resolve.extensionAlias,
+      '.js': ['.ts', '.tsx', '.js'],
+    }
+    return config
+  },
   async rewrites() {
     if (!enableLocalApiProxy) return []
 

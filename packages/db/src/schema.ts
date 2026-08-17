@@ -160,28 +160,32 @@ export const repositories = pgTable('repositories', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 })
 
-export const branches = pgTable('branches', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  repositoryId: uuid('repository_id')
-    .notNull()
-    .references(() => repositories.id, { onDelete: 'cascade' }),
-  name: text('name').notNull(),
-  lastIndexedAt: timestamp('last_indexed_at'),
-  indexedCommitSha: text('indexed_commit_sha'),
-  embeddingProvider: text('embedding_provider', {
-    enum: ['anthropic', 'openai', 'openrouter', 'lmstudio'],
-  }),
-  embeddingModel: text('embedding_model'),
-  embeddingDimensions: integer('embedding_dimensions'),
-  embeddingEndpoint: text('embedding_endpoint'),
-  embeddingProfileCapturedAt: timestamp('embedding_profile_captured_at'),
-  incrementalIndexingEnabled: boolean('incremental_indexing_enabled').notNull().default(true),
-  incrementalPausedAt: timestamp('incremental_paused_at'),
-  incrementalPausedBy: text('incremental_paused_by').references(() => user.id, {
-    onDelete: 'set null',
-  }),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-})
+export const branches = pgTable(
+  'branches',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    repositoryId: uuid('repository_id')
+      .notNull()
+      .references(() => repositories.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    lastIndexedAt: timestamp('last_indexed_at'),
+    indexedCommitSha: text('indexed_commit_sha'),
+    embeddingProvider: text('embedding_provider', {
+      enum: ['anthropic', 'openai', 'openrouter', 'lmstudio'],
+    }),
+    embeddingModel: text('embedding_model'),
+    embeddingDimensions: integer('embedding_dimensions'),
+    embeddingEndpoint: text('embedding_endpoint'),
+    embeddingProfileCapturedAt: timestamp('embedding_profile_captured_at'),
+    incrementalIndexingEnabled: boolean('incremental_indexing_enabled').notNull().default(true),
+    incrementalPausedAt: timestamp('incremental_paused_at'),
+    incrementalPausedBy: text('incremental_paused_by').references(() => user.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [index('branches_repository_id_idx').on(t.repositoryId)],
+)
 
 // ─── JDW-23: Documents and Chunks ─────────────────────────────────────────────
 
@@ -380,8 +384,28 @@ export const indexingRuns = pgTable(
   (t) => [
     index('indexing_runs_repo_created_idx').on(t.repositoryId, t.createdAt),
     index('indexing_runs_branch_status_idx').on(t.branchId, t.status),
+    index('indexing_runs_created_at_idx').on(t.createdAt),
   ],
 )
+
+export const schedulerSweeps = pgTable(
+  'scheduler_sweeps',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    startedAt: timestamp('started_at').defaultNow().notNull(),
+    /** Null while in flight, and permanently null for a sweep that crashed. */
+    finishedAt: timestamp('finished_at'),
+    checked: integer('checked').notNull().default(0),
+    queued: integer('queued').notNull().default(0),
+    noop: integer('noop').notNull().default(0),
+    skipped: integer('skipped').notNull().default(0),
+    failed: integer('failed').notNull().default(0),
+  },
+  (t) => [index('scheduler_sweeps_started_at_idx').on(t.startedAt)],
+)
+
+export type SchedulerSweep = typeof schedulerSweeps.$inferSelect
+export type NewSchedulerSweep = typeof schedulerSweeps.$inferInsert
 
 // ─── JDW-24: Chat Sessions, Messages, and MCP Tokens ─────────────────────────
 

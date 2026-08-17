@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   formatHeaderIncrementalStrip,
@@ -196,5 +198,19 @@ describe('formatHeaderIncrementalStrip', () => {
     )
     expect(strip?.state).toBe('not_checked')
     expect(strip?.lastChecked).toBeNull()
+  })
+})
+
+describe('status type sourcing', () => {
+  it('imports the status union instead of redeclaring it', () => {
+    // A local copy means new variants on the DB side produce no compile error
+    // here, so the detail page and the freshness tab silently drift.
+    const source = readFileSync(
+      join(process.cwd(), 'src/components/repository-detail/incremental-freshness.ts'),
+      'utf8',
+    )
+    expect(source).toContain('@convergekit/types')
+    expect(source).toContain('IncrementalSummaryStatus')
+    expect(source).not.toContain("| 'changes_indexed'")
   })
 })

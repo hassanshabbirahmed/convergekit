@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, desc, eq, gte, isNotNull, isNull, sql } from 'drizzle-orm'
 import { db } from '../client.js'
 import {
   branches,
@@ -6,7 +6,6 @@ import {
   chatSessions,
   chunks,
   documents,
-  indexingRuns,
   mcpTokenAuditEvents,
   mcpTokens,
   repositories,
@@ -177,49 +176,7 @@ export async function getAnalyticsHealth(window: AnalyticsWindow): Promise<Healt
     .orderBy(desc(sql`count(*)`))
     .limit(15)
 
-  // 4. Indexing run health (within window).
-  const indexingByStatus = await db
-    .select({ status: indexingRuns.status, count: sql<number>`count(*)::int` })
-    .from(indexingRuns)
-    .where(gte(indexingRuns.createdAt, start))
-    .groupBy(indexingRuns.status)
-  const [avgDurationRow] = await db
-    .select({
-      avg: sql<number | null>`avg(extract(epoch from (${indexingRuns.finishedAt} - ${indexingRuns.startedAt})))`,
-    })
-    .from(indexingRuns)
-    .where(and(gte(indexingRuns.createdAt, start), isNotNull(indexingRuns.finishedAt), isNotNull(indexingRuns.startedAt)))
-  const recentFailures = await db
-    .select({
-      repositoryName: repositories.name,
-      failureReason: indexingRuns.failureReason,
-      finishedAt: indexingRuns.finishedAt,
-    })
-    .from(indexingRuns)
-    .leftJoin(repositories, eq(repositories.id, indexingRuns.repositoryId))
-    .where(and(gte(indexingRuns.createdAt, start), eq(indexingRuns.status, 'failed')))
-    .orderBy(desc(indexingRuns.createdAt))
-    .limit(10)
-
-  // 5. Stale branches + stuck repos (snapshot).
-  const staleBranches = await db
-    .select({
-      repositoryName: repositories.name,
-      branchName: branches.name,
-      lastIndexedAt: branches.lastIndexedAt,
-    })
-    .from(branches)
-    .leftJoin(repositories, eq(repositories.id, branches.repositoryId))
-    .where(and(isNotNull(branches.lastIndexedAt), isNull(repositories.deletedAt)))
-    .orderBy(asc(branches.lastIndexedAt))
-    .limit(10)
-  const stuckRepos = await db
-    .select({ name: repositories.name, status: repositories.status })
-    .from(repositories)
-    .where(and(isNull(repositories.deletedAt), sql`${repositories.status} in ('processing','failed')`))
-    .limit(25)
-
-  // 6. MCP token health (snapshot). Do the 7-day window in SQL — interpolating a
+  // 4. MCP token health (snapshot). Do the 7-day window in SQL — interpolating a
   // JS Date into a sql`` template fails in postgres-js (it expects a string param).
   const [tokenCounts] = await db
     .select({
@@ -234,21 +191,6 @@ export async function getAnalyticsHealth(window: AnalyticsWindow): Promise<Healt
     mcpTraffic,
     failures,
     latency,
-    indexing: {
-      byStatus: indexingByStatus,
-      avgDurationSec: avgDurationRow?.avg ?? null,
-      recentFailures: recentFailures.map((r) => ({
-        repositoryName: r.repositoryName,
-        failureReason: r.failureReason,
-        finishedAt: r.finishedAt ? r.finishedAt.toISOString() : null,
-      })),
-    },
-    staleBranches: staleBranches.map((r) => ({
-      repositoryName: r.repositoryName,
-      branchName: r.branchName,
-      lastIndexedAt: r.lastIndexedAt ? r.lastIndexedAt.toISOString() : null,
-    })),
-    stuckRepos,
     tokens: tokenCounts ?? { active: 0, revoked: 0, expired: 0, nearingExpiry: 0 },
   }
 }

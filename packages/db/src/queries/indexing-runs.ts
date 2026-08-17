@@ -1,24 +1,24 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import type { FreshnessBucket, IncrementalSummaryStatus } from '@convergekit/types'
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../client.js'
-import { branches, indexingRuns, type NewIndexingRun } from '../schema.js'
+import { branches, indexingRuns, repositories, type NewIndexingRun } from '../schema.js'
+import { CHECK_OUTCOME_SQL, classifyFreshness } from './freshness-buckets.js'
 
 export const ACTIVE_RUN_STATUSES = ['checking', 'queued', 'processing'] as const
 export type ActiveRunStatus = (typeof ACTIVE_RUN_STATUSES)[number]
 export type TerminalRunStatus = 'completed' | 'completed_noop' | 'failed' | 'skipped'
 
-export type IncrementalSummaryStatus =
-  | 'not_checked'
-  | 'active'
-  | 'fresh'
-  | 'changes_indexed'
-  | 'failed'
-  | 'paused'
-  | 'needs_reindex'
+export type { IncrementalSummaryStatus }
 
 export type IncrementalIndexingSummary = {
   enabled: boolean
   status: IncrementalSummaryStatus
   lastCheckedAt: string | null
+  /**
+   * finished_at of the newest SUCCESSFUL run. Distinct from lastCheckedAt,
+   * which advances on failures too — see the freshness design doc.
+   */
+  lastVerifiedAt: string | null
   nextCheckAt: string | null
   activeRun: {
     id: string
@@ -53,32 +53,84 @@ export function getNextScheduledIncrementalCheck(now: Date): Date {
   return next
 }
 
+/**
+ * Project a freshness bucket onto the detail page's seven-value status.
+ *
+ * Total by exhaustive switch: adding a bucket without handling it here is a
+ * compile error, which is the drift protection a shared type alone cannot give.
+ * Everything the operator cannot act on maps to 'failed' or 'not_checked' —
+ * NEVER to 'fresh'.
+ */
+export function bucketToSummaryStatus(
+  bucket: FreshnessBucket,
+  opts: { changedFileCount: number },
+): IncrementalSummaryStatus {
+  switch (bucket) {
+    case 'verified_current':
+      return opts.changedFileCount > 0 ? 'changes_indexed' : 'fresh'
+    case 'in_progress':
+      return 'active'
+    case 'paused':
+      return 'paused'
+    case 'needs_reindex':
+      return 'needs_reindex'
+    case 'never_indexed':
+    case 'not_checked_recently':
+      return 'not_checked'
+    case 'failing':
+    case 'stuck_indexing':
+    case 'initial_index_failed':
+    case 'blocked_no_credentials':
+    case 'blocked_remote_unreachable':
+      return 'failed'
+  }
+}
+
 export function deriveIncrementalSummaryStatus(input: {
   enabled: boolean
   pausedAt: Date | string | null
   activeRun: { status: ActiveRunStatus } | null
-  lastRun: { status: TerminalRunStatus; changedFileCount: number } | null
+  lastRun: {
+    status: TerminalRunStatus
+    changedFileCount: number
+    failureCode?: string | null
+    finishedAt?: Date | string | null
+  } | null
   // Optional so callers that only care about run state keep working; required to
   // detect the pre-0017 "indexed but no baseline commit" case.
   lastIndexedAt?: Date | string | null
   indexedCommitSha?: string | null
+  repositoryStatus?: 'pending' | 'processing' | 'done' | 'failed'
+  repositoryUpdatedAt?: Date | string | null
+  now?: Date
 }): IncrementalSummaryStatus {
-  if (!input.enabled || input.pausedAt) return 'paused'
-  if (input.activeRun) return 'active'
-  // Indexed before commit tracking existed: incremental diffing is impossible
-  // until a full re-index records a baseline commit.
-  if (input.lastIndexedAt && !input.indexedCommitSha) return 'needs_reindex'
-  if (!input.lastRun) return 'not_checked'
-  switch (input.lastRun.status) {
-    case 'completed':
-      return input.lastRun.changedFileCount > 0 ? 'changes_indexed' : 'fresh'
-    case 'completed_noop':
-      return 'fresh'
-    case 'failed':
-      return 'failed'
-    case 'skipped':
-      return 'fresh'
-  }
+  const now = input.now ?? new Date()
+  const asDate = (v: Date | string | null | undefined) => (v ? new Date(v) : null)
+  const lastRun = input.lastRun
+  const bucket = classifyFreshness({
+    now,
+    repositoryStatus: input.repositoryStatus ?? 'done',
+    repositoryUpdatedAt: asDate(input.repositoryUpdatedAt) ?? new Date(0),
+    hasBranch: true,
+    lastIndexedAt: asDate(input.lastIndexedAt),
+    indexedCommitSha: input.indexedCommitSha ?? null,
+    incrementalEnabled: input.enabled,
+    incrementalPausedAt: asDate(input.pausedAt),
+    hasActiveRun: Boolean(input.activeRun),
+    latestCheckOutcome: lastRun
+      ? {
+          status: lastRun.status,
+          failureCode: lastRun.failureCode ?? null,
+          // Raw null, NOT `?? now` — the fleet query (freshness.ts) passes a
+          // null finished_at through unchanged, and classifyFreshness already
+          // treats a null finishedAt as "can't confirm verified_current" for
+          // both surfaces. Defaulting to `now` here made a null finished_at
+          // look like it just finished, which only this surface did.
+          finishedAt: asDate(lastRun.finishedAt),
+        }
+      : null,
+  })
+  return bucketToSummaryStatus(bucket, { changedFileCount: lastRun?.changedFileCount ?? 0 })
 }
 
 function toIso(value: Date | string | null | undefined): string | null {
@@ -112,7 +164,14 @@ type LastRunRow = {
   skippedFileCount: number
   chunkCount: number
   failureReason: string | null
+  failureCode: string | null
   finishedAt: Date | string | null
+}
+type SuccessfulRunRow = { repositoryId: string; finishedAt: Date | string | null }
+type RepositoryRow = {
+  id: string
+  status: 'pending' | 'processing' | 'done' | 'failed'
+  updatedAt: Date | string | null
 }
 
 export function buildIncrementalIndexingSummaries(
@@ -121,12 +180,24 @@ export function buildIncrementalIndexingSummaries(
     branchRows: BranchRow[]
     activeRunRows: ActiveRunRow[]
     lastRunRows: LastRunRow[]
+    successfulRunRows: SuccessfulRunRow[]
+    repositoryRows: RepositoryRow[]
     now: Date
   },
 ): Map<string, IncrementalIndexingSummary> {
-  const branchByRepo = new Map(rows.branchRows.map((r) => [r.repositoryId, r]))
+  // Explicit first-wins loop, NOT `new Map(rows.branchRows.map(...))` — the Map
+  // constructor keeps the LAST entry for a duplicate key, but branchRows is
+  // ordered oldest-first (asc createdAt, asc id) to match the fleet query's
+  // one_branch CTE and repo-check.ts's loadBranch. `new Map` here would silently
+  // pick the newest duplicate branch instead, disagreeing with those two.
+  const branchByRepo = new Map<string, BranchRow>()
+  for (const row of rows.branchRows) {
+    if (!branchByRepo.has(row.repositoryId)) branchByRepo.set(row.repositoryId, row)
+  }
   const activeByRepo = new Map(rows.activeRunRows.map((r) => [r.repositoryId, r]))
   const lastByRepo = new Map(rows.lastRunRows.map((r) => [r.repositoryId, r]))
+  const successByRepo = new Map(rows.successfulRunRows.map((r) => [r.repositoryId, r]))
+  const repoById = new Map(rows.repositoryRows.map((r) => [r.id, r]))
   const summaries = new Map<string, IncrementalIndexingSummary>()
 
   for (const repositoryId of new Set(repositoryIds)) {
@@ -135,13 +206,24 @@ export function buildIncrementalIndexingSummaries(
     const pausedAt = branch?.incrementalPausedAt ?? null
     const active = activeByRepo.get(repositoryId) ?? null
     const last = lastByRepo.get(repositoryId) ?? null
+    const repo = repoById.get(repositoryId)
     const status = deriveIncrementalSummaryStatus({
       enabled,
       pausedAt,
       activeRun: active ? { status: active.status } : null,
-      lastRun: last ? { status: last.status, changedFileCount: last.changedFileCount } : null,
+      lastRun: last
+        ? {
+            status: last.status,
+            changedFileCount: last.changedFileCount,
+            failureCode: last.failureCode,
+            finishedAt: last.finishedAt,
+          }
+        : null,
       lastIndexedAt: branch?.lastIndexedAt ?? null,
       indexedCommitSha: branch?.indexedCommitSha ?? null,
+      repositoryStatus: repo?.status ?? 'done',
+      repositoryUpdatedAt: repo?.updatedAt ?? null,
+      now: rows.now,
     })
     // No upcoming check is meaningful when paused or when a re-index is required.
     const noNextCheck = !enabled || Boolean(pausedAt) || status === 'needs_reindex'
@@ -149,6 +231,7 @@ export function buildIncrementalIndexingSummaries(
       enabled,
       status,
       lastCheckedAt: toIso(last?.finishedAt ?? null),
+      lastVerifiedAt: toIso(successByRepo.get(repositoryId)?.finishedAt ?? null),
       nextCheckAt: noNextCheck ? null : getNextScheduledIncrementalCheck(rows.now).toISOString(),
       activeRun: active
         ? {
@@ -320,8 +403,12 @@ export async function getIncrementalIndexingSummaries(
   if (ids.length === 0) return new Map()
 
   // Branch pause + baseline state. There is one default branch per repository
-  // today; if multiple branches ever exist for a repo, an arbitrary row wins
-  // (last write into the Map). Acceptable until multi-branch is supported.
+  // today; if duplicate branch rows exist for a repo (e.g.
+  // data_privacy_layer/master in production), the Map below keeps the LAST
+  // row seen, so the order here must be deterministic and must match the
+  // fleet query's one_branch CTE and repo-check.ts's loadBranch — otherwise
+  // this surface and the fleet table can disagree about which branch (and
+  // therefore which lastIndexedAt/indexedCommitSha) represents the repo.
   const branchRows = await db
     .select({
       repositoryId: branches.repositoryId,
@@ -332,6 +419,7 @@ export async function getIncrementalIndexingSummaries(
     })
     .from(branches)
     .where(inArray(branches.repositoryId, ids))
+    .orderBy(asc(branches.createdAt), asc(branches.id))
 
   const activeRunRows = await db
     .select({
@@ -352,7 +440,9 @@ export async function getIncrementalIndexingSummaries(
     )
     .orderBy(desc(indexingRuns.createdAt))
 
-  // Latest terminal run per repo (distinct on repository_id, newest first).
+  // Latest CHECK-OUTCOME run per repo (distinct on repository_id, newest first).
+  // Same predicate as the fleet query's latest_outcome CTE. Bookkeeping rows
+  // (e.g. superseded_by_full_reindex) must not select state on either surface.
   const lastRunRows = await db
     .select({
       repositoryId: indexingRuns.repositoryId,
@@ -366,6 +456,7 @@ export async function getIncrementalIndexingSummaries(
       skippedFileCount: indexingRuns.skippedFileCount,
       chunkCount: indexingRuns.chunkCount,
       failureReason: indexingRuns.failureReason,
+      failureCode: indexingRuns.failureCode,
       finishedAt: indexingRuns.finishedAt,
       createdAt: indexingRuns.createdAt,
     })
@@ -374,10 +465,36 @@ export async function getIncrementalIndexingSummaries(
       and(
         inArray(indexingRuns.repositoryId, ids),
         eq(indexingRuns.kind, 'incremental'),
-        sql`${indexingRuns.status} NOT IN ('checking', 'queued', 'processing')`,
+        // Shared with the fleet query's latest_outcome CTE and the retention
+        // pruner's anchor selection — see CHECK_OUTCOME_SQL's doc comment for
+        // why a hand copy here would be dangerous.
+        CHECK_OUTCOME_SQL,
       ),
     )
     .orderBy(desc(indexingRuns.createdAt))
+
+  // Newest SUCCESSFUL run per repo — drives lastVerifiedAt. A failed run must
+  // not advance this, so it cannot be derived from lastRunRows.
+  const successfulRunRows = await db
+    .select({
+      repositoryId: indexingRuns.repositoryId,
+      finishedAt: indexingRuns.finishedAt,
+      createdAt: indexingRuns.createdAt,
+    })
+    .from(indexingRuns)
+    .where(
+      and(
+        inArray(indexingRuns.repositoryId, ids),
+        eq(indexingRuns.kind, 'incremental'),
+        sql`${indexingRuns.status} IN ('completed', 'completed_noop')`,
+      ),
+    )
+    .orderBy(desc(indexingRuns.createdAt))
+
+  const repoRows = await db
+    .select({ id: repositories.id, status: repositories.status, updatedAt: repositories.updatedAt })
+    .from(repositories)
+    .where(inArray(repositories.id, ids))
 
   // Keep only the newest active / terminal row per repository (rows are already
   // newest-first, so the first one wins).
@@ -393,6 +510,7 @@ export async function getIncrementalIndexingSummaries(
   }
   const firstActive = keepFirstPerRepository(activeRunRows)
   const firstLast = keepFirstPerRepository(lastRunRows)
+  const firstSuccessful = keepFirstPerRepository(successfulRunRows)
 
   // The WHERE clauses constrain `status` to the active / terminal subsets, but
   // the column type stays the full union — cast to the narrowed row shapes.
@@ -400,6 +518,8 @@ export async function getIncrementalIndexingSummaries(
     branchRows,
     activeRunRows: firstActive as ActiveRunRow[],
     lastRunRows: firstLast as LastRunRow[],
+    successfulRunRows: firstSuccessful,
+    repositoryRows: repoRows,
     now: new Date(),
   })
 }

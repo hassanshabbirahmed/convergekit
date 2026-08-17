@@ -2,6 +2,8 @@ import { getApiBaseUrl } from '@/lib/runtime-urls'
 import type {
   AnalyticsWindow,
   CreateRepositoryInput,
+  FreshnessRecheckResponse,
+  FreshnessResponse,
   HealthResponse,
   KpiResponse,
   RepositoryGuideSummary,
@@ -848,5 +850,11 @@ export const analyticsApi = {
   },
   utilization(window: AnalyticsWindow): Promise<UtilizationResponse> {
     return apiFetch(`/api/admin/analytics/utilization?window=${window}`)
+  },
+  freshness(window: AnalyticsWindow): Promise<FreshnessResponse> {
+    return apiFetch(`/api/admin/analytics/freshness?window=${window}`)
+  },
+  recheck(): Promise<FreshnessRecheckResponse> {
+    return apiFetch('/api/admin/analytics/freshness/recheck', { method: 'POST' })
   },
 }

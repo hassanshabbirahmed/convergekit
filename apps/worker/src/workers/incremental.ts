@@ -17,7 +17,13 @@ import {
   extractEvidenceVerificationMetadata,
   extractLinkedCodePaths,
 } from '@convergekit/db/evidence-alignment'
-import { QUEUE_NAMES, WORKER_CONFIG, redis, type IncrementalJobData } from '@convergekit/queues'
+import {
+  QUEUE_NAMES,
+  WORKER_CONFIG,
+  redis,
+  type CheckReposJobData,
+  type IncrementalJobData,
+} from '@convergekit/queues'
 import { UnrecoverableError, Worker, type Job } from 'bullmq'
 import { and, arrayOverlaps, eq } from 'drizzle-orm'
 import { extname, join } from 'node:path'
@@ -33,17 +39,37 @@ import {
   type SkippedRepositoryFile,
 } from '../lib/indexing-limits.js'
 import { detectLanguage } from '../lib/language.js'
+import { checkOneRepository, createRepoCheckDeps } from '../lib/repo-check.js'
 import { logger } from '../logger.js'
 import { runIncrementalCheckSweep } from '../scheduler.js'
 
 const WORKSPACE_DIR = process.env.WORKSPACE_DIR ?? '/tmp/convergekit-workspace'
 
-async function processIncremental(job: Job<IncrementalJobData>): Promise<void> {
+/** Exported so the integration test can drive it without a BullMQ job. */
+export async function runCheckReposJob(data: CheckReposJobData): Promise<void> {
+  const deps = createRepoCheckDeps()
+  for (const repositoryId of data.repositoryIds) {
+    await checkOneRepository(deps, repositoryId)
+  }
+  // Deliberately no sweep record write: a bulk re-check must not look like
+  // a sweep, or clicking the button would mask a dead scheduler.
+}
+
+async function processIncremental(job: Job<IncrementalJobData | CheckReposJobData>): Promise<void> {
   if (job.name === 'scheduler-tick') {
     await runIncrementalCheckSweep()
     return
   }
 
+  if (job.name === 'check-repos') {
+    await runCheckReposJob(job.data as CheckReposJobData)
+    return
+  }
+
+  await processSyncJob(job as Job<IncrementalJobData>)
+}
+
+async function processSyncJob(job: Job<IncrementalJobData>): Promise<void> {
   const { repositoryId, branchId, fromCommit, toCommit } = job.data
   const runId = job.data.runId
   const workDir = join(WORKSPACE_DIR, `${repositoryId}-incremental`)
