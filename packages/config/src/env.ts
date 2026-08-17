@@ -60,6 +60,10 @@ export const env = createEnv({
 
     // ─── Worker ───────────────────────────────────────────────────────────────
     WORKSPACE_DIR: z.string().default('/tmp/convergekit-workspace'),
+
+    // Agentic-wiki tuning knobs live in the worker (apps/worker/.../wiki-agentic/config.ts):
+    // they are worker-runtime concerns, and keeping them out of this app-wide env means the
+    // worker's agentic path never has to satisfy required app identity vars (e.g. GitHub OAuth).
   },
   runtimeEnv: process.env,
   onValidationError(error) {

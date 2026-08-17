@@ -7,7 +7,9 @@ import {
   documents,
   getActiveIncrementalRun,
   getIncrementalIndexingSummaries,
+  getRepositoryWikiMode,
   getUserAiSettings,
+  getWikiDefaultMode,
   listIndexingRuns,
   pauseBranchIncrementalIndexing,
   performIncrementalCheck,
@@ -16,6 +18,7 @@ import {
   resetBranchIndexState,
   resumeBranchIncrementalIndexing,
   supersedeActiveIncrementalRuns,
+  setRepositoryWikiMode,
   updateIndexingRun,
   updateRepositoryStatus,
   wikiPages,
@@ -137,6 +140,8 @@ repositoryRoutes.post('/', async (c) => {
     }
   }
 
+  // Materialize the global default wiki mode onto the new repo (spec §164).
+  const wikiMode = await getWikiDefaultMode()
   const [repo] = await db
     .insert(repositories)
     .values({
@@ -147,6 +152,7 @@ repositoryRoutes.post('/', async (c) => {
       isPrivate: body.isPrivate,
       status: 'pending',
       userId,
+      wikiMode,
     })
     .returning()
 
@@ -393,11 +399,24 @@ repositoryRoutes.post('/:id/regenerate-wiki', async (c) => {
   )
   await Promise.all(repoDocJobs.map((j) => j.remove()))
 
-  // Delete existing derived documentation only (chunks/embeddings are preserved).
-  await db.delete(wikiPages).where(eq(wikiPages.repositoryId, id))
+  // Resolve the effective mode; "switch & regenerate now" persists the override first.
+  const regenBody = await c.req.json<{ mode?: unknown }>().catch(() => ({}) as { mode?: unknown })
+  if (regenBody.mode === 'linear' || regenBody.mode === 'agentic') {
+    await setRepositoryWikiMode(id, regenBody.mode)
+  }
+  const wikiMode = await getRepositoryWikiMode(id)
+
+  // Always delete the stale mind map (an input, regenerated fresh).
   await db
     .delete(documents)
     .where(and(eq(documents.branchId, branch.id), eq(documents.path, MINDMAP_PATH)))
+
+  // Linear pre-deletes wiki pages here (legacy behaviour). Agentic does NOT — its
+  // publish node replaces wikiPages transactionally, preserving the old wiki until
+  // the run succeeds.
+  if (wikiMode === 'linear') {
+    await db.delete(wikiPages).where(eq(wikiPages.repositoryId, id))
+  }
 
   // Keep the repository in a usable "done" state: indexed documents remain
   // available while the derived docs regenerate in the background, and this
@@ -406,9 +425,30 @@ repositoryRoutes.post('/:id/regenerate-wiki', async (c) => {
   const job = await mindMapQueue.add('generate', {
     repositoryId: id,
     branchId: branch.id,
+    wikiMode,
   })
 
   return c.json({ jobId: job.id, queue: QUEUE_NAMES.MIND_MAP }, 202)
+})
+
+/**
+ * GET/PUT /api/repositories/:id/wiki-mode — admin-only per-repo wiki generation mode.
+ */
+repositoryRoutes.get('/:id/wiki-mode', async (c) => {
+  const userId = c.get('userId')
+  const id = c.req.param('id')
+  await assertRepoAdminAction(userId, id)
+  return c.json({ mode: await getRepositoryWikiMode(id) })
+})
+
+repositoryRoutes.put('/:id/wiki-mode', async (c) => {
+  const userId = c.get('userId')
+  const id = c.req.param('id')
+  await assertRepoAdminAction(userId, id)
+  const { mode } = await c.req.json<{ mode: 'linear' | 'agentic' }>()
+  if (mode !== 'linear' && mode !== 'agentic') return c.json({ error: 'Invalid mode' }, 400)
+  await setRepositoryWikiMode(id, mode)
+  return c.json({ mode })
 })
 
 // ─── Incremental indexing controls (admin only) ───────────────────────────────

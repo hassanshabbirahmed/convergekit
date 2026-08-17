@@ -88,6 +88,9 @@ export function normalizeWikiMarkdown(
   normalized = restoreSegments(normalized, 'WIKI_INLINE', inlineCode)
   normalized = restoreSegments(normalized, 'WIKI_FENCE', fencedBlocks)
   normalized = restoreSegments(normalized, 'WIKI_LINK', links)
+  // Runs on restored content so it can see (and skip) existing links; linkRelatedPagesInMarkdown
+  // stops at the first heading or code fence after the Related Pages list, so trailing diagrams
+  // merged below that section are never rewritten.
   normalized = linkRelatedPagesInMarkdown(normalized, relatedPages)
 
   return normalized

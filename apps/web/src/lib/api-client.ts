@@ -1,5 +1,7 @@
 import { getApiBaseUrl } from '@/lib/runtime-urls'
 import type {
+  AgentRunSummary,
+  AgentStepSummary,
   AnalyticsWindow,
   CreateRepositoryInput,
   HealthResponse,
@@ -195,8 +197,21 @@ export const repositoriesApi = {
     return apiFetch(`/api/repositories/${id}/reindex`, { method: 'POST' })
   },
 
-  regenerateWiki(id: string): Promise<{ jobId: string; queue?: string }> {
-    return apiFetch(`/api/repositories/${id}/regenerate-wiki`, { method: 'POST' })
+  regenerateWiki(id: string, mode?: 'linear' | 'agentic'): Promise<{ jobId: string; queue?: string }> {
+    // Only send a body when overriding the mode, preserving the original no-body POST for the
+    // default path (avoids relying on the backend tolerating an empty-object body).
+    return apiFetch(
+      `/api/repositories/${id}/regenerate-wiki`,
+      mode ? { method: 'POST', body: JSON.stringify({ mode }) } : { method: 'POST' },
+    )
+  },
+
+  getWikiMode(id: string): Promise<{ mode: 'linear' | 'agentic' }> {
+    return apiFetch(`/api/repositories/${id}/wiki-mode`)
+  },
+
+  setWikiMode(id: string, mode: 'linear' | 'agentic'): Promise<{ mode: 'linear' | 'agentic' }> {
+    return apiFetch(`/api/repositories/${id}/wiki-mode`, { method: 'PUT', body: JSON.stringify({ mode }) })
   },
 
   checkIncrementalNow(id: string): Promise<{ outcome: string; incrementalIndexing: unknown }> {
@@ -848,5 +863,29 @@ export const analyticsApi = {
   },
   utilization(window: AnalyticsWindow): Promise<UtilizationResponse> {
     return apiFetch(`/api/admin/analytics/utilization?window=${window}`)
+  },
+}
+
+// ─── Agent ops (agentic wiki observability, admin-only) ──────────────────────
+
+export const agentOpsApi = {
+  getDefaultMode(): Promise<{ mode: 'linear' | 'agentic' }> {
+    return apiFetch('/api/admin/agent-ops/default-mode')
+  },
+
+  setDefaultMode(mode: 'linear' | 'agentic'): Promise<{ mode: 'linear' | 'agentic' }> {
+    return apiFetch('/api/admin/agent-ops/default-mode', { method: 'PUT', body: JSON.stringify({ mode }) })
+  },
+
+  listRuns(params: { repositoryId?: string; limit?: number } = {}): Promise<{ runs: AgentRunSummary[] }> {
+    const search = new URLSearchParams()
+    if (params.repositoryId) search.set('repositoryId', params.repositoryId)
+    if (params.limit) search.set('limit', String(params.limit))
+    const query = search.toString()
+    return apiFetch(`/api/admin/agent-ops/runs${query ? `?${query}` : ''}`)
+  },
+
+  getRun(runId: string): Promise<{ run: AgentRunSummary; steps: AgentStepSummary[] }> {
+    return apiFetch(`/api/admin/agent-ops/runs/${runId}`)
   },
 }

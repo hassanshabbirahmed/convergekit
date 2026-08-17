@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, like, notInArray, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, getTableColumns, inArray, isNull, like, notInArray, sql } from 'drizzle-orm'
 import { db } from '../client.js'
 import {
   type NewChunk,
@@ -6,6 +6,9 @@ import {
   type NewWikiPage,
   type UserAiSettings,
   type WikiPage,
+  agentRuns,
+  agentSteps,
+  appSettings,
   branches,
   chatMessages,
   chatSessions,
@@ -434,6 +437,107 @@ export async function updateWikiPage(
     .where(eq(wikiPages.id, id))
     .returning()
   return updated
+}
+
+// ─── Agentic wiki: mode + app settings + agent-run reads ───────────────────────
+
+// Pure helpers (resolveWikiMode, WikiMode) live in ./wiki-mode.js so they unit-test
+// without loading the db client. Re-export them so consumers still import from '@convergekit/db'.
+export { resolveWikiMode, type WikiMode } from './wiki-mode.js'
+import { resolveWikiMode, type WikiMode } from './wiki-mode.js'
+
+export async function getWikiDefaultMode(): Promise<WikiMode> {
+  const [row] = await db.select().from(appSettings).where(eq(appSettings.key, 'wikiDefaultMode')).limit(1)
+  return resolveWikiMode(row?.value ?? null)
+}
+
+export async function setWikiDefaultMode(mode: WikiMode): Promise<void> {
+  await db
+    .insert(appSettings)
+    .values({ key: 'wikiDefaultMode', value: { wikiDefaultMode: mode } })
+    .onConflictDoUpdate({
+      target: appSettings.key,
+      set: { value: { wikiDefaultMode: mode }, updatedAt: new Date() },
+    })
+}
+
+export async function getRepositoryWikiMode(repositoryId: string): Promise<WikiMode> {
+  const [row] = await db
+    .select({ wikiMode: repositories.wikiMode })
+    .from(repositories)
+    .where(eq(repositories.id, repositoryId))
+    .limit(1)
+  return (row?.wikiMode as WikiMode | undefined) ?? 'linear'
+}
+
+export async function setRepositoryWikiMode(repositoryId: string, mode: WikiMode): Promise<void> {
+  await db.update(repositories).set({ wikiMode: mode, updatedAt: new Date() }).where(eq(repositories.id, repositoryId))
+}
+
+// agentRuns columns + the human-readable repo name (leftJoin → null if the repo was deleted) +
+// live progress computed from the trace steps, so the runs list can show sections/tokens/failures
+// while a run is still in flight (the run row's own counters are only written at finish).
+// ::int casts matter: count()/sum() return bigint/numeric, which the driver returns as strings.
+const agentRunColumns = {
+  ...getTableColumns(agentRuns),
+  repositoryName: repositories.name,
+  pagesTotal: sql<number | null>`(
+    select jsonb_array_length(s.detail->'routes')::int from agent_steps s
+    where s.run_id = ${agentRuns.id} and s.node = 'router' order by s.seq limit 1
+  )`,
+  pagesDone: sql<number>`(
+    select count(distinct (s.detail->>'slug'))::int from agent_steps s
+    where s.run_id = ${agentRuns.id} and s.node like 'specialist:%' and s.summary like 'wrote %'
+  )`,
+  liveTokens: sql<number>`(
+    select coalesce(sum(s.prompt_tokens + s.completion_tokens), 0)::int from agent_steps s
+    where s.run_id = ${agentRuns.id}
+  )`,
+  failedSteps: sql<number>`(
+    select count(*)::int from agent_steps s
+    where s.run_id = ${agentRuns.id} and s.summary like 'failed %'
+  )`,
+}
+
+export async function listAgentRuns(opts: { repositoryId?: string; limit?: number } = {}) {
+  const limit = opts.limit ?? 20
+  // Two full branches: Drizzle's typed builder drops methods after use, and `where`
+  // must precede `orderBy`/`limit`. Do NOT chain `.where()` after `.limit()`.
+  if (opts.repositoryId) {
+    return db
+      .select(agentRunColumns)
+      .from(agentRuns)
+      .leftJoin(repositories, eq(repositories.id, agentRuns.repositoryId))
+      .where(eq(agentRuns.repositoryId, opts.repositoryId))
+      .orderBy(desc(agentRuns.startedAt))
+      .limit(limit)
+  }
+  return db
+    .select(agentRunColumns)
+    .from(agentRuns)
+    .leftJoin(repositories, eq(repositories.id, agentRuns.repositoryId))
+    .orderBy(desc(agentRuns.startedAt))
+    .limit(limit)
+}
+
+export async function getAgentRunWithSteps(runId: string) {
+  const [run] = await db
+    .select(agentRunColumns)
+    .from(agentRuns)
+    .leftJoin(repositories, eq(repositories.id, agentRuns.repositoryId))
+    .where(eq(agentRuns.id, runId))
+    .limit(1)
+  if (!run) return null
+  const steps = await db.select().from(agentSteps).where(eq(agentSteps.runId, runId)).orderBy(agentSteps.seq)
+  return { run, steps }
+}
+
+/** Boot sweep: fail agent runs left 'running' by a crashed worker (single-process deployment). */
+export async function failOrphanedAgentRuns(): Promise<void> {
+  await db
+    .update(agentRuns)
+    .set({ status: 'failed', error: 'interrupted (worker restart)', finishedAt: new Date() })
+    .where(eq(agentRuns.status, 'running'))
 }
 
 // ─── Incremental indexing ──────────────────────────────────────────────────────

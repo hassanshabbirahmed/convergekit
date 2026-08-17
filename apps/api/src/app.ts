@@ -20,6 +20,7 @@ import { requireAdmin } from './middleware/require-admin.js'
 import { requireAuth } from './middleware/require-auth.js'
 import { requireMcpCredential } from './middleware/require-mcp-credential.js'
 import { adminAnalyticsRoutes } from './routes/admin-analytics.js'
+import { adminAgentOpsRoutes } from './routes/admin-agent-ops.js'
 import { authRoutes } from './routes/auth.js'
 import { chatRoutes } from './routes/chat.js'
 import { ciTokenRoutes } from './routes/ci-tokens.js'
@@ -96,6 +97,7 @@ export function createApp() {
   app.use('/admin/*', requireAuth, requireAdmin)
   app.route('/admin/queues', bullBoardAdapter.registerPlugin())
   app.route('/admin/analytics', adminAnalyticsRoutes)
+  app.route('/admin/agent-ops', adminAgentOpsRoutes)
   app.route('/admin/ci-tokens', ciTokenRoutes)
 
   // ─── MCP routes (scoped token auth) ───────────────────────────────────────

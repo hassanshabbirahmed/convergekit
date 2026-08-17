@@ -49,12 +49,16 @@ export interface TranslationJobData {
 export interface MindMapJobData {
   repositoryId: string
   branchId: string
+  /** Snapshotted at enqueue time to prevent drift; absent on legacy jobs → treat as 'linear'. */
+  wikiMode?: 'linear' | 'agentic'
 }
 
 export interface WikiGenerationJobData {
   repositoryId: string
   branchId: string
   commitSha?: string
+  /** Snapshotted at enqueue time to prevent drift; absent on legacy jobs → treat as 'linear'. */
+  wikiMode?: 'linear' | 'agentic'
 }
 
 // ─── Shared job defaults (JDW-29) ────────────────────────────────────────────

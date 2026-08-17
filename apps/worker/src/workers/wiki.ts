@@ -207,6 +207,13 @@ function linkRelatedPages(content: string, titleToSlug: Map<string, string>): st
 async function processWikiGeneration(job: Job<WikiGenerationJobData>): Promise<void> {
   const { repositoryId, branchId, commitSha } = job.data
 
+  // Agentic path (behind the per-repo wiki_mode flag). Dynamic import keeps the
+  // LangGraph module out of the linear hot path.
+  if (job.data.wikiMode === 'agentic') {
+    const { runAgenticWiki } = await import('./wiki-agentic/run.js')
+    return runAgenticWiki(job)
+  }
+
   // ── Resolve per-user model options ────────────────────────────────────────
   const modelOptions: ModelOptions | undefined = await getModelOptionsForRepo(repositoryId)
   const embeddingOptions = getEmbeddingOptionsFromModelOptions(modelOptions)

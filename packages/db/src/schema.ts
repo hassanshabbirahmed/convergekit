@@ -5,6 +5,7 @@ import {
   index,
   integer,
   jsonb,
+  numeric,
   pgEnum,
   pgTable,
   primaryKey,
@@ -155,6 +156,9 @@ export const repositories = pgTable('repositories', {
   status: text('status', { enum: ['pending', 'processing', 'done', 'failed'] })
     .notNull()
     .default('pending'),
+  wikiMode: text('wiki_mode', { enum: ['linear', 'agentic'] })
+    .notNull()
+    .default('linear'),
   deletedAt: timestamp('deleted_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -603,6 +607,74 @@ export const oauthConsent = pgTable('oauth_consent', {
   consentGiven: boolean('consent_given'),
 })
 
+// ─── Agent runs & steps (agentic ops observability) ───────────────────────────
+
+export const agentRuns = pgTable(
+  'agent_runs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    repositoryId: uuid('repository_id')
+      .notNull()
+      .references(() => repositories.id, { onDelete: 'cascade' }),
+    branchId: uuid('branch_id')
+      .notNull()
+      .references(() => branches.id, { onDelete: 'cascade' }),
+    kind: text('kind', { enum: ['wiki-generation', 'deep-qa'] }).notNull(),
+    mode: text('mode', { enum: ['linear', 'agentic'] }).notNull(),
+    status: text('status', { enum: ['running', 'succeeded', 'partial', 'failed'] })
+      .notNull()
+      .default('running'),
+    jobId: text('job_id'),
+    attempt: integer('attempt').notNull().default(1),
+    repairRounds: integer('repair_rounds').notNull().default(0),
+    pageCount: integer('page_count').notNull().default(0),
+    issueCount: integer('issue_count').notNull().default(0),
+    promptTokens: integer('prompt_tokens').notNull().default(0),
+    completionTokens: integer('completion_tokens').notNull().default(0),
+    estCostUsd: numeric('est_cost_usd'),
+    model: text('model'),
+    error: text('error'),
+    startedAt: timestamp('started_at').defaultNow().notNull(),
+    finishedAt: timestamp('finished_at'),
+  },
+  (t) => [
+    // Runs are identified by their UUID PK; job_id/attempt are informational (BullMQ job ids are
+    // queue-local counters that reset when a queue is drained — migration 0027 dropped the unique).
+    index('agent_runs_job_id_idx').on(t.jobId),
+    index('agent_runs_repo_started_idx').on(t.repositoryId, t.startedAt),
+  ],
+)
+
+export const agentSteps = pgTable(
+  'agent_steps',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => agentRuns.id, { onDelete: 'cascade' }),
+    seq: integer('seq').notNull(),
+    node: text('node').notNull(),
+    kind: text('kind', {
+      enum: ['orchestrate', 'route', 'subagent', 'merge', 'assemble', 'qa', 'repair', 'publish'],
+    }).notNull(),
+    summary: text('summary').notNull().default(''),
+    detail: jsonb('detail'),
+    promptTokens: integer('prompt_tokens').notNull().default(0),
+    completionTokens: integer('completion_tokens').notNull().default(0),
+    latencyMs: integer('latency_ms').notNull().default(0),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [index('agent_steps_run_seq_idx').on(t.runId, t.seq)],
+)
+
+// ─── Global app settings (singleton key/value) ────────────────────────────────
+
+export const appSettings = pgTable('app_settings', {
+  key: text('key').primaryKey(),
+  value: jsonb('value').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+})
+
 // ─── Relations ────────────────────────────────────────────────────────────────
 
 export const userRelations = relations(user, ({ one, many }) => ({
@@ -776,3 +848,12 @@ export type NewUserInvitation = typeof userInvitations.$inferInsert
 
 export type IndexingRun = typeof indexingRuns.$inferSelect
 export type NewIndexingRun = typeof indexingRuns.$inferInsert
+
+export type AgentRun = typeof agentRuns.$inferSelect
+export type NewAgentRun = typeof agentRuns.$inferInsert
+
+export type AgentStep = typeof agentSteps.$inferSelect
+export type NewAgentStep = typeof agentSteps.$inferInsert
+
+export type AppSetting = typeof appSettings.$inferSelect
+export type NewAppSetting = typeof appSettings.$inferInsert

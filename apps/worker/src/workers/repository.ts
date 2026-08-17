@@ -1,4 +1,4 @@
-import { branches, db, markBranchIndexed, updateRepositoryStatus, upsertDocument } from '@convergekit/db'
+import { branches, db, getRepositoryWikiMode, markBranchIndexed, updateRepositoryStatus, upsertDocument } from '@convergekit/db'
 import {
   computeLinkedCodeContentHashes,
   deriveEvidenceAlignmentStatus,
@@ -184,7 +184,9 @@ async function processRepository(job: Job<RepositoryJobData>): Promise<void> {
     // Trigger mind map generation (which chains into wiki generation).
     // The repository is already usable at this point, so downstream
     // documentation failures should not force a full re-index.
-    await mindMapQueue.add('generate', { repositoryId, branchId })
+    // Snapshot the repo's materialized wiki_mode so the first wiki uses the selected mode.
+    const wikiMode = await getRepositoryWikiMode(repositoryId)
+    await mindMapQueue.add('generate', { repositoryId, branchId, wikiMode })
   } finally {
     await cleanupWorkspace(workDir)
   }

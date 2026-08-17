@@ -107,4 +107,49 @@ describe('normalizeWikiMarkdown', () => {
       '- [Story Generation System](generate-story-function)',
     ].join('\n'))
   })
+
+  it('never rewrites Mermaid source that follows a Related Pages section', () => {
+    // Regression: merged pages can append a diagram-writer contribution BELOW Related Pages.
+    // Linkifying every following line turned each Mermaid line into [line](slug) and broke the
+    // diagram with "Parse error on line 2".
+    const input = [
+      '# Architecture',
+      '',
+      '## Related Pages',
+      '- Database Overview',
+      '',
+      '```mermaid',
+      'graph TB',
+      '    subgraph "Client Layer"',
+      '    Browser[Web Browser]',
+      '    end',
+      '    Browser -->|HTTPS| Web',
+      '```',
+    ].join('\n')
+
+    const output = normalizeWikiMarkdown(input, [
+      { title: 'Database Overview', slug: 'database-overview' },
+      { title: 'Repository Detail Pages', slug: 'repository-detail-pages' },
+    ])
+
+    // The list item is still linked...
+    expect(output).toContain('- [Database Overview](database-overview)')
+    // ...but every line of the diagram survives verbatim.
+    expect(output).toContain('    subgraph "Client Layer"')
+    expect(output).toContain('    Browser[Web Browser]')
+    expect(output).toContain('    end')
+    expect(output).toContain('    Browser -->|HTTPS| Web')
+    expect(output).not.toContain('](database-overview)\n```')
+    expect(output).not.toMatch(/\[\s*subgraph/)
+  })
+
+  it('leaves prose under a heading that follows Related Pages untouched', () => {
+    const input = ['## Related Pages', '- Database Overview', '', '## Appendix', 'Database Overview details here.'].join('\n')
+
+    const output = normalizeWikiMarkdown(input, [{ title: 'Database Overview', slug: 'database-overview' }])
+
+    expect(output).toContain('- [Database Overview](database-overview)')
+    expect(output).toContain('Database Overview details here.')
+    expect(output).not.toContain('[Database Overview details here.]')
+  })
 })

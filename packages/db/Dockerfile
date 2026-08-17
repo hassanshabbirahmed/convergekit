@@ -9,6 +9,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY packages/db/package.json packages/db/
 COPY packages/ai/package.json packages/ai/
 COPY packages/types/package.json packages/types/
+COPY packages/agents/package.json packages/agents/
 
 RUN pnpm install --frozen-lockfile
 

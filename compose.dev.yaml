@@ -45,6 +45,7 @@ services:
     command: ["pnpm", "--filter", "@convergekit/worker", "exec", "tsx", "watch", "src/index.ts"]
     volumes:
       - ./apps/worker/src:/app/apps/worker/src
+      - ./packages/agents/src:/app/packages/agents/src
       - ./packages/ai/src:/app/packages/ai/src
       - ./packages/config/src:/app/packages/config/src
       - ./packages/db/src:/app/packages/db/src

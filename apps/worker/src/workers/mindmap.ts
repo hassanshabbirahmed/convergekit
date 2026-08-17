@@ -7,6 +7,7 @@ import { getModel } from '@convergekit/ai'
 import { type MindMapJobData, QUEUE_NAMES, WORKER_CONFIG, redis, wikiGenerationQueue } from '@convergekit/queues'
 import { getModelOptionsForRepo } from '../lib/ai.js'
 import { logger } from '../logger.js'
+import { isFatalProviderError } from '../lib/fatal-error.js'
 
 const MINDMAP_PATH = '__mindmap__'
 const MAX_MINDMAP_FILES = 400
@@ -66,26 +67,41 @@ async function processMindMap(job: Job<MindMapJobData>): Promise<void> {
 
   const modelOptions = await getModelOptionsForRepo(repositoryId)
 
-  const { text, reasoningText } = await generateText({
-    model: getModel('mindmap', modelOptions),
-    system: `You are a code repository analyst. Return ONLY valid JSON, no prose, no markdown fences, no explanation. Given a list of file paths, produce a hierarchical JSON mind map with this exact schema: { "name": string, "description": string, "children": [{ "name": string, "description": string, "files": string[], "children"?: [...] }] }`,
-    prompt: `Repository file inventory (${displayedFileCount} of ${totalFileCount} files shown${omittedFileCount > 0 ? ', truncated for brevity' : ''}):\n${inventory}`,
-    // qwen3.5-9b (thinking model) may spend 1000-3000 tokens on internal reasoning
-    // before producing output — maxOutputTokens must cover reasoning + JSON output
-    maxOutputTokens: 8192,
-    temperature: 0,
-  })
+  // The mind map gates the whole wiki pipeline (spec addendum D9): bound the call with a timeout
+  // and retry once on transient garbage (empty text, whitespace body, unparseable JSON) — all
+  // observed provider behaviours a fresh call usually clears. Fatal/auth errors fail fast.
+  const MINDMAP_TIMEOUT_MS = 180_000
+  let cleaned = ''
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const { text, reasoningText } = await generateText({
+        model: getModel('mindmap', modelOptions),
+        system: `You are a code repository analyst. Return ONLY valid JSON, no prose, no markdown fences, no explanation. Given a list of file paths, produce a hierarchical JSON mind map with this exact schema: { "name": string, "description": string, "children": [{ "name": string, "description": string, "files": string[], "children"?: [...] }] }`,
+        prompt: `Repository file inventory (${displayedFileCount} of ${totalFileCount} files shown${omittedFileCount > 0 ? ', truncated for brevity' : ''}):\n${inventory}`,
+        // qwen3.5-9b (thinking model) may spend 1000-3000 tokens on internal reasoning
+        // before producing output — maxOutputTokens must cover reasoning + JSON output
+        maxOutputTokens: 8192,
+        temperature: 0,
+        abortSignal: AbortSignal.timeout(MINDMAP_TIMEOUT_MS),
+      })
+      // Thinking models may return content in `reasoning` when `text` is empty
+      const raw = text || reasoningText || ''
+      if (!raw) {
+        throw new Error('LLM returned empty response for mindmap generation — check model is loaded and maxOutputTokens is sufficient')
+      }
+      // Strip markdown fences the model sometimes wraps around JSON
+      cleaned = raw.replace(/^```(?:json)?\s*/m, '').replace(/```\s*$/m, '').trim()
+      JSON.parse(cleaned)
+      break
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      const transient = err instanceof SyntaxError || msg.includes('empty response') || msg.includes('Invalid JSON')
+      if (attempt >= 2 || !transient || isFatalProviderError(err)) throw err
+      logger.warn({ repositoryId, attempt, err: msg }, 'Mindmap generation returned invalid output — retrying once')
+    }
+  }
 
   await job.updateProgress(80)
-
-  // Thinking models may return content in `reasoning` when `text` is empty
-  const raw = text || reasoningText || ''
-  if (!raw) {
-    throw new Error('LLM returned empty response for mindmap generation — check model is loaded and maxOutputTokens is sufficient')
-  }
-  // Strip markdown fences the model sometimes wraps around JSON
-  const cleaned = raw.replace(/^```(?:json)?\s*/m, '').replace(/```\s*$/m, '').trim()
-  JSON.parse(cleaned)
 
   await upsertDocument(branchId, MINDMAP_PATH, {
     content: cleaned,
@@ -103,8 +119,8 @@ async function processMindMap(job: Job<MindMapJobData>): Promise<void> {
     omittedFileCount,
   }, 'Mind map generated')
 
-  // Trigger wiki generation now that the mindmap is ready
-  await wikiGenerationQueue.add('generate', { repositoryId, branchId })
+  // Trigger wiki generation now that the mindmap is ready (forward the mode snapshot)
+  await wikiGenerationQueue.add('generate', { repositoryId, branchId, wikiMode: job.data.wikiMode })
 }
 
 export function createMindMapWorker(): Worker<MindMapJobData> {

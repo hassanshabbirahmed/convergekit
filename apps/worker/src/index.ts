@@ -4,6 +4,7 @@ import { createTranslationWorker } from './workers/translation.js'
 import { createMindMapWorker } from './workers/mindmap.js'
 import { createWikiWorker } from './workers/wiki.js'
 import { scheduleIncrementalJobs } from './scheduler.js'
+import { failOrphanedAgentRuns } from '@convergekit/db'
 import { logger } from './logger.js'
 
 const workers = [
@@ -19,6 +20,11 @@ logger.info({ count: workers.length }, 'Workers started')
 // Register repeatable incremental sync jobs for all active repositories
 scheduleIncrementalJobs().catch((err) => {
   logger.error({ err }, 'Failed to schedule incremental jobs')
+})
+
+// Boot sweep: fail any agent runs left 'running' by a crashed worker (single-process deploy).
+failOrphanedAgentRuns().catch((err) => {
+  logger.error({ err }, 'Failed to sweep orphaned agent runs')
 })
 
 async function shutdown(): Promise<void> {

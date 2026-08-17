@@ -99,10 +99,17 @@ export function linkRelatedPagesInMarkdown(content: string, pages: RelatedPageLi
   const relatedSection = content.slice(relatedIdx)
   const titleMap = buildTitleMap(pages)
 
+  // The Related Pages list ends at the next heading or code fence. Anything after that belongs to
+  // a different section — e.g. a merged diagram contribution appended below Related Pages — and
+  // must be passed through untouched; linkifying it rewrites Mermaid lines into [line](slug).
+  let listEnded = false
+
   const linkedSection = relatedSection
     .split('\n')
     .map((line, index) => {
-      if (index === 0 || line.trim() === '') return line
+      if (index === 0) return line
+      if (!listEnded && (/^\s*#{1,6}\s/.test(line) || /^\s*```/.test(line))) listEnded = true
+      if (listEnded || line.trim() === '') return line
 
       const existingLink = line.match(MARKDOWN_LINK_LINE_RE)
       if (existingLink) {

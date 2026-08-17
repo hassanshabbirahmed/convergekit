@@ -13,6 +13,7 @@ export function AdminNavLinks({ settingsLabel }: { settingsLabel: string }) {
       items={[
         { href: '/settings', label: settingsLabel },
         { href: '/admin/analytics', label: 'Analytics' },
+        { href: '/admin/agent-ops', label: 'Agent Ops' },
       ]}
     />
   )

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/runtime-urls', () => ({ getApiBaseUrl: () => 'http://test' }))
 
-import { ApiError, connectedAgentsApi, mcpOAuthApi } from './api-client'
+import { ApiError, agentOpsApi, connectedAgentsApi, mcpOAuthApi, repositoriesApi } from './api-client'
 
 const fetchMock = vi.fn()
 
@@ -104,5 +104,81 @@ describe('mcpOAuthApi', () => {
         body: JSON.stringify({ request: 'req', decision: 'approve' }),
       }),
     )
+  })
+})
+
+describe('agentOpsApi', () => {
+  it('getDefaultMode GETs the default-mode endpoint', async () => {
+    fetchMock.mockResolvedValue(mockResponse({ mode: 'agentic' }))
+    expect(await agentOpsApi.getDefaultMode()).toEqual({ mode: 'agentic' })
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://test/api/admin/agent-ops/default-mode',
+      expect.objectContaining({ credentials: 'include' }),
+    )
+  })
+
+  it('setDefaultMode PUTs the mode', async () => {
+    fetchMock.mockResolvedValue(mockResponse({ mode: 'linear' }))
+    await agentOpsApi.setDefaultMode('linear')
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://test/api/admin/agent-ops/default-mode',
+      expect.objectContaining({ method: 'PUT', body: JSON.stringify({ mode: 'linear' }) }),
+    )
+  })
+
+  it('listRuns builds the query string from repositoryId + limit', async () => {
+    fetchMock.mockResolvedValue(mockResponse({ runs: [] }))
+    await agentOpsApi.listRuns({ repositoryId: 'r1', limit: 5 })
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://test/api/admin/agent-ops/runs?repositoryId=r1&limit=5',
+      expect.anything(),
+    )
+  })
+
+  it('listRuns omits the query string when no params are given', async () => {
+    fetchMock.mockResolvedValue(mockResponse({ runs: [] }))
+    await agentOpsApi.listRuns()
+    expect(fetchMock).toHaveBeenCalledWith('http://test/api/admin/agent-ops/runs', expect.anything())
+  })
+
+  it('getRun GETs a single run by id', async () => {
+    fetchMock.mockResolvedValue(mockResponse({ run: {}, steps: [] }))
+    await agentOpsApi.getRun('run-1')
+    expect(fetchMock).toHaveBeenCalledWith('http://test/api/admin/agent-ops/runs/run-1', expect.anything())
+  })
+})
+
+describe('repositoriesApi wiki mode', () => {
+  it('getWikiMode GETs the wiki-mode endpoint', async () => {
+    fetchMock.mockResolvedValue(mockResponse({ mode: 'agentic' }))
+    expect(await repositoriesApi.getWikiMode('r1')).toEqual({ mode: 'agentic' })
+    expect(fetchMock).toHaveBeenCalledWith('http://test/api/repositories/r1/wiki-mode', expect.anything())
+  })
+
+  it('setWikiMode PUTs the mode', async () => {
+    fetchMock.mockResolvedValue(mockResponse({ mode: 'agentic' }))
+    await repositoriesApi.setWikiMode('r1', 'agentic')
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://test/api/repositories/r1/wiki-mode',
+      expect.objectContaining({ method: 'PUT', body: JSON.stringify({ mode: 'agentic' }) }),
+    )
+  })
+
+  it('regenerateWiki POSTs the mode when provided', async () => {
+    fetchMock.mockResolvedValue(mockResponse({ jobId: 'j1', queue: 'mind-map' }))
+    await repositoriesApi.regenerateWiki('r1', 'agentic')
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://test/api/repositories/r1/regenerate-wiki',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ mode: 'agentic' }) }),
+    )
+  })
+
+  it('regenerateWiki sends no body when no mode is given', async () => {
+    fetchMock.mockResolvedValue(mockResponse({ jobId: 'j1' }))
+    await repositoriesApi.regenerateWiki('r1')
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('http://test/api/repositories/r1/regenerate-wiki')
+    expect(init.method).toBe('POST')
+    expect(init.body).toBeUndefined()
   })
 })

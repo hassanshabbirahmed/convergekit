@@ -14,6 +14,7 @@ COPY packages/db/package.json packages/db/
 COPY packages/mcp/package.json packages/mcp/
 COPY packages/queues/package.json packages/queues/
 COPY packages/types/package.json packages/types/
+COPY packages/agents/package.json packages/agents/
 
 RUN pnpm install --frozen-lockfile
 

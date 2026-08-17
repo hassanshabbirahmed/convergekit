@@ -31,6 +31,11 @@ const manualMigrations = [
   '0022_mcp_audit_oauth.sql',
   '0023_admin_ci_tokens.sql',
   '0024_ci_token_capability.sql',
+  // Agentic-wiki migrations renumbered after main's CI-token migrations claimed 0023/0024.
+  // All three are idempotent, so environments that ran them under the old numbers are safe.
+  '0025_agent_core.sql',
+  '0026_agentic_wiki.sql',
+  '0027_agent_run_identity.sql',
 ] as const
 
 async function applyManualMigrationFiles(filenames: readonly string[]) {
